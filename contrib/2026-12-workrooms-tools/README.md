@@ -139,3 +139,33 @@ IRIS Face(대화 화면)에 다음 기능을 추가했습니다.
 - `v2.111.0`에서는 `main.js`의 연결 지점 11곳 가운데 2곳(`function goHome()`, `function select(id)`)이 바뀌었습니다. 그래서 설치기를 그대로 실행하면 안전하게 멈춥니다.
 - `tools.js`와 `toolinstall.mjs`도 그 사이에 바뀌었으므로 옮겨 넣을 때 맞춰야 합니다.
 - `server.mjs.diff`의 세 번째 묶음에는 `/api/relay/ready`의 `gemini` 분기 한 줄이 함께 들어 있습니다. 이 제안과는 관계없는 줄이니 무시하셔도 됩니다.
+
+---
+
+## 10. 2026-12-25 추가 개선 사항
+
+2026-12-25 사용 중 개선한 내용 5가지를 참고 파일과 함께 PR에 추가했습니다.
+
+### 1. IRIS-Face 화면 개선 (`workrooms/workrooms.js`, `workrooms/install-workrooms.cjs`)
+
+1. **사이드바 최상단 「작업 중 · 최근」 영역 추가**
+   - 작업 중(`busy`·`delegated`), 확인 필요(`attention`·`waiting`), 그리고 방금 끝났거나 최근 열어 본 세션(최대 5개, `sessionStorage` 유지)을 사이드바 최상단에 표시합니다.
+   - 작업이 끝나도 바로 원래 자리로 내려가지 않고 머무르며, `내리기` 버튼으로 완료된 세션만 원래 업무방·일반 작업 위치로 돌려보낼 수 있습니다.
+
+2. **입력창 `↑`/`↓` 키와 자동 줄바꿈(soft wrap) 충돌 수정**
+   - 기존에는 커서 앞 `\n` 유무만 확인해, 자동 줄바꿈된 긴 문장에서 `↑` 키를 누르면 윗줄로 이동하지 않고 이전 요청 이력이 덮어써지는 문제가 있었습니다.
+   - 입력창이 비어 있거나 연속 이력 탐색 중일 때만 `↑`/`↓`가 이력을 불러오고, 글이 입력돼 있거나 클릭·좌우 이동(`←`/`→`/`Home`/`End`) 시에는 일반 커서 이동으로 동작하도록 수정했습니다. (편집 중 이력 호출은 `Alt+↑`/`Alt+↓`)
+
+3. **안 쓰는 대기(`idle`) 세션 자동 정리 + `localStorage` 보관함 상한선**
+   - 살아 있는 세션이 6개 이상일 때만, 현재 보고 있지 않고 작업·보조작업이 없으며 2시간 이상 방치된 `idle` 세션을 5분 주기로 자동 종료해 RAM 누적을 줄입니다.
+   - `일반 작업` 옆 `대기 정리` 버튼과 `업무방 관리` 내 자동 정리 켜짐/꺼짐 토글을 추가했고, `localStorage` 보관함(`archive`)은 최근 200개(`dismissed` 300개)로 자동 상한을 두었습니다.
+
+### 2. 외부 앱 연동·유지보수 참고 스크립트 (`extras/`)
+
+4. **Claude Desktop(Code 탭) 연동 & Claude/Codex 앱 제목 오염 복구 (`extras/sync-iris-apps.py`)**
+   - Claude 앱은 `CLAUDE_CONFIG_DIR\projects\*.jsonl`을 실시간 스캔하지 않고 `claude-code-sessions\...\local_<uuid>.json`만 읽어 IRIS 신규 Claude 대화가 앱에 표시되지 않는 현상이 있었습니다.
+   - 또한 IRIS-Face가 첫 요청 본문에 붙이는 `[IRIS-Face 안내] ... -- 아래가 실제 요청이다.` 때문에 Claude 앱 제목이 `[IRIS-Face 안내]...`로, Codex 앱(`state_5.sqlite`, `session_index.jsonl`) 자동 제목이 `"대화창에 파일 미리보기 표시하기"` 등으로 오염되는 문제가 있었습니다.
+   - **제안**: `[IRIS-Face 안내]`를 첫 사용자 메시지 본문 대신 시스템 프롬프트(예: `--append-system-prompt`) 쪽으로 전달할 수 있다면 Claude·Codex 앱 제목 오염을 근본적으로 해결할 수 있을 것 같습니다.
+
+5. **오래된 대화 기록·이미지·캐시 자동 삭제 (`extras/cleanup-old-sessions.py`)**
+   - 현재 열린 세션과 `memory` 폴더를 보호하면서 30일 이상 지난 Claude/Codex 기록·생성 이미지·`file-history`와 7일 지난 캐시를 자동 정리하는 참고 스크립트입니다.

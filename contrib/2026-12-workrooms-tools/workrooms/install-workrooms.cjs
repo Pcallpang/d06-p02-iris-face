@@ -41,6 +41,22 @@ function build(source){
   replace('if (cur()?.id === s.id) Transcript.pend(text);', 'IRIS_WORKROOMS_V1?.sent(s,typed,false);\n        if (cur()?.id === s.id) Transcript.pend(text);');
   replace('        Transcript.prime(text);', '        IRIS_WORKROOMS_V1?.sent(rec,typed,true,roomKey);\n        Transcript.prime(text);');
   replace("  function onEscape() {", "  function onEscape() {\n    if (IRIS_WORKROOMS_V1?.escape()) return;");
+  replace(
+    "      list: () => list.slice(),",
+    "      browsing: () => idx !== -1,\n      list: () => list.slice(),"
+  );
+  replace(
+    "  ta.addEventListener('input', () => History.reset());",
+    "  ta.addEventListener('input', () => History.reset());\n  ta.addEventListener('mousedown', () => History.reset());"
+  );
+  replace(
+    "    if (e.key === 'ArrowUp' && !e.altKey && !e.ctrlKey && !e.shiftKey) { if (ta.value.slice(0, ta.selectionStart).includes('\\n')) return; if (History.up()) e.preventDefault(); return; }",
+    "    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) { History.reset(); return; }\n    if (e.key === 'ArrowUp' && e.altKey && !e.ctrlKey && !e.shiftKey) { if (History.up()) e.preventDefault(); return; }\n    if (e.key === 'ArrowUp' && !e.altKey && !e.ctrlKey && !e.shiftKey) { if (ta.value !== '' && !History.browsing()) return; if (History.up()) e.preventDefault(); return; }"
+  );
+  replace(
+    "    if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.shiftKey) { if (ta.value.slice(ta.selectionEnd).includes('\\n')) return; if (History.down()) e.preventDefault(); return; }",
+    "    if (e.key === 'ArrowDown' && e.altKey && !e.ctrlKey && !e.shiftKey) { if (History.down()) e.preventDefault(); return; }\n    if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.shiftKey) { if (!History.browsing()) return; if (History.down()) e.preventDefault(); return; }"
+  );
   replace("    el.textContent = pct == null ? `입력 ${fmtK(u.in)}` : `컨텍스트 ${pct}%`;", `    if (pct == null || !Number.isFinite(pct)) {
       el.textContent = '입력 ' + fmtK(u.in);
     } else {

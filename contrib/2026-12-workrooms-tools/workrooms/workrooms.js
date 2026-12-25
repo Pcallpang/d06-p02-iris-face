@@ -209,9 +209,47 @@ function createWorkrooms(host) {
     return legacy;
   }
   let data = read(), drag = null, timer, activePanel, panelRoom, lastKey, lastStatus = new Map();
-  const foldKey=key+'.folds';
+  const foldKey=key+'.folds',recentKey=key+'.recentTop',autoCleanKey=key+'.autoClean';
   let folded=new Set(['archive']);
   try {const saved=JSON.parse(localStorage.getItem(foldKey));if(Array.isArray(saved))folded=new Set(saved);} catch {}
+  const recentTop=new Map();
+  try {const saved=JSON.parse(sessionStorage.getItem(recentKey)||'[]');if(Array.isArray(saved))for(const [k,v] of saved)if(k&&Number.isFinite(v))recentTop.set(k,v);} catch {}
+  function persistRecent(){try{sessionStorage.setItem(recentKey,JSON.stringify([...recentTop.entries()]));}catch{}}
+  const touchRecent=(id)=>{if(!id)return;recentTop.set(id,Date.now());persistRecent();};
+  let autoClean=true;
+  try {const v=localStorage.getItem(autoCleanKey);if(v==='0')autoClean=false;} catch {}
+  const setAutoClean=(on)=>{autoClean=!!on;try{localStorage.setItem(autoCleanKey,autoClean?'1':'0');}catch{}};
+  const sessionActivityMs=(s)=>Math.max(Number(s.lastOutputAt)||0,Date.parse(s.resumedAt||'')||0,Date.parse(s.switchedAt||'')||0,Date.parse(s.startedAt||'')||0,recentTop.get(identity(s))||0);
+  const idleCandidates=(minAgeMs=0)=>{
+    const curId=host.current()?.id,now=Date.now();
+    return host.sessions().filter(s=>s.id!==curId&&s.status==='idle'&&viewStatus(s)==='idle'&&(now-sessionActivityMs(s))>=minAgeMs)
+      .sort((a,b)=>sessionActivityMs(a)-sessionActivityMs(b));
+  };
+  let sweeping=false;
+  async function sweepIdle(manual=false){
+    if(sweeping)return;
+    const alive=host.sessions().filter(s=>!['dead','exited','orphan'].includes(s.status));
+    let targets=[];
+    if(manual){
+      targets=idleCandidates(0);
+      if(!targets.length)return say('정리할 대기 세션이 없습니다.');
+    }else {
+      if(!autoClean||alive.length<=5)return;
+      const excess=alive.length-5;
+      targets=idleCandidates(2*60*60*1000).slice(0,excess);
+      if(!targets.length)return;
+    }
+    sweeping=true;
+    let closed=0;
+    try {
+      for(const s of targets){
+        try {await api('DELETE','/api/sessions/'+s.id);closed+=1;}catch{}
+      }
+      if(closed>0)say(manual?`안 쓰는 대기 세션 ${closed}개를 닫았습니다.`:`2시간 이상 방치된 대기 세션 ${closed}개를 자동 정리했습니다.`);
+    }finally {sweeping=false;}
+  }
+  setTimeout(()=>sweepIdle(false),30000);
+  setInterval(()=>sweepIdle(false),5*60*1000);
   const queued=new Map();
   function persistFolds(){try{localStorage.setItem(foldKey,JSON.stringify([...folded]));}catch{say('목록 상태를 저장하지 못했습니다.');}}
   const button = (action, label, cls='wr-link') => '<button type="button" class="'+cls+'" data-wr="'+esc(action)+'">'+label+'</button>';
@@ -264,7 +302,18 @@ function createWorkrooms(host) {
   const pin = document.createElement('button');pin.className='wr-link';pin.dataset.wr='toggle';
   document.head.append(style);document.body.append(drawer,toast);$('#view-head').after(tools);$('#btn-folder').after(pin);
   function say(message) { toast.textContent=message;toast.hidden=false;clearTimeout(timer);timer=setTimeout(()=>toast.hidden=true,4300); }
+  function pruneArchive() {
+    const entries=Object.values(data.archive||{});
+    if(entries.length>200){
+      const liveIds=new Set(host.sessions().map(identity));
+      const keep=entries.filter(e=>liveIds.has(e.id));
+      const rest=entries.filter(e=>!liveIds.has(e.id)).sort((a,b)=>String(b.time||'').localeCompare(String(a.time||''))).slice(0,Math.max(0,200-keep.length));
+      data.archive=Object.fromEntries([...keep,...rest].map(e=>[e.id,e]));
+    }
+    if(Array.isArray(data.dismissed)&&data.dismissed.length>300)data.dismissed=data.dismissed.slice(-300);
+  }
   function save() {
+    pruneArchive();
     const json=JSON.stringify(data);
     try { if(localStorage.getItem(key)!==json)localStorage.setItem(key,json);return true; }
     catch {say('업무방을 저장하지 못했습니다. 대화 기록은 유지됩니다.');return false;}
@@ -463,7 +512,7 @@ function createWorkrooms(host) {
     const rooms=data.rooms.filter(item=>item.pin);
     const keyNow=session?identity(session):null;
     let changed=false;
-    if(keyNow!==lastKey){lastKey=keyNow;if(room?.pin){room.last=keyNow;changed=true;}}
+    if(keyNow!==lastKey){lastKey=keyNow;if(keyNow)touchRecent(keyNow);if(room?.pin){room.last=keyNow;changed=true;}}
     const statuses=new Map();
     for(const item of sessions){
       const id=identity(item),status=viewStatus(item);statuses.set(id,status);
@@ -520,11 +569,30 @@ function createWorkrooms(host) {
         area.append(li);
       }
     };
-    area.innerHTML=group('rooms','고정 업무방',rooms.length,button('manage','관리'));
+    const isWorking=s=>['busy','attention','delegated','waiting'].includes(viewStatus(s));
+    const workRank=s=>['attention','waiting'].includes(viewStatus(s))?0:isWorking(s)?1:2;
+    let recentChanged=false;
+    for(const [id,live] of liveById){if(isWorking(live)){recentTop.set(id,Date.now());recentChanged=true;}}
+    for(const id of [...recentTop.keys()]){if(!liveById.has(id)){recentTop.delete(id);recentChanged=true;}}
+    const idleRecent=[...recentTop.entries()].filter(([id])=>{const live=liveById.get(id);return live&&!isWorking(live);}).sort((a,b)=>b[1]-a[1]);
+    for(const [id] of idleRecent.slice(5)){recentTop.delete(id);recentChanged=true;}
+    if(recentChanged)persistRecent();
+    const workingRecords=records.filter(rec=>{const live=liveById.get(rec.id);return live&&(isWorking(live)||recentTop.has(rec.id));}).sort((a,b)=>{
+      const ra=workRank(liveById.get(a.id)),rb=workRank(liveById.get(b.id));
+      return ra!==rb?ra-rb:(recentTop.get(b.id)||0)-(recentTop.get(a.id)||0);
+    });
+    const hasIdleRecent=workingRecords.some(rec=>!isWorking(liveById.get(rec.id)));
+    const liftedIds=!folded.has('working')?new Set(workingRecords.map(rec=>rec.id)):new Set();
+    area.innerHTML='';
+    if(workingRecords.length){
+      area.insertAdjacentHTML('beforeend',group('working','작업 중 · 최근',workingRecords.length,hasIdleRecent?button('clearRecent','내리기'):''));
+      if(!folded.has('working'))workingRecords.forEach(rec=>append(rec,rooms.find(r=>r.key===rec.room)||null));
+    }
+    area.insertAdjacentHTML('beforeend',group('rooms','고정 업무방',rooms.length,button('manage','관리')));
     if(!folded.has('rooms'))for(const item of rooms){
       const groupSessions=members(item),index=data.rooms.indexOf(item);
       const top=groupSessions.find(rec=>['attention','waiting'].includes(viewStatus(rec)))||groupSessions.find(rec=>['busy','delegated'].includes(viewStatus(rec)))||groupSessions.find(rec=>rec.status==='idle')||groupSessions[0];
-      const row=document.createElement('li'),id='room:'+item.key,items=sortGroup(records.filter(rec=>rec.room===item.key),item.order);
+      const row=document.createElement('li'),id='room:'+item.key,items=sortGroup(records.filter(rec=>rec.room===item.key&&!liftedIds.has(rec.id)),item.order);
       row.className='wr-branch'+(room===item?' current':'');row.draggable=true;row.title=item.path;
       row.innerHTML=toggle(id,item.name,items.length)+(top?'<span class="dot '+viewStatus(top)+'" title="'+esc(statusText(top))+'"></span>':'')+'<button class="wr-add" data-wr="new:'+index+'" aria-label="'+esc(item.name)+' 새 대화" title="새 대화"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>';
       row.ondragstart=event=>{
@@ -569,13 +637,14 @@ function createWorkrooms(host) {
         }
       }
     }
-    const normalHead=document.createElement('li');normalHead.className='wr-group';normalHead.innerHTML=toggle('normal','일반 작업',normal.length);
+    const regular=sortGroup(records.filter(rec=>liveRows.has(rec.id)&&!liftedIds.has(rec.id)&&!rooms.some(item=>item.key===rec.room)),data.normalOrder);
+    const idleCount=idleCandidates(0).length;
+    const normalHead=document.createElement('li');normalHead.className='wr-group';normalHead.innerHTML=toggle('normal','일반 작업',regular.length)+(idleCount>=2?button('sweepIdle','대기 정리'):'');
     normalHead.ondragover=event=>{if(drag?.kind==='session'){event.preventDefault();event.dataTransfer.dropEffect='move';normalHead.classList.add('wr-drop-into');}};
     normalHead.ondragleave=()=>normalHead.classList.remove('wr-drop-into');
     normalHead.ondrop=event=>{if(drag?.kind!=='session')return;event.preventDefault();const moving=drag.session;drag=null;clearDrop(list);moveSessionTo(moving,null,null,false);};
     area.append(normalHead);
     if(!folded.has('normal')){
-      const regular=sortGroup(records.filter(rec=>liveRows.has(rec.id)&&!rooms.some(item=>item.key===rec.room)),data.normalOrder);
       byDate(regular,'normal',(heading,items)=>{
         area.insertAdjacentHTML('beforeend','<li class="wr-day">'+heading+'</li>');items.forEach(rec=>append(rec,null));
       });
@@ -594,7 +663,9 @@ function createWorkrooms(host) {
   }
   function manage() {
     const session=host.current();
-    panel('업무방 관리',(session&&!pinned(session)?button('toggle','현재 대화만 고정'):'')+'<p>대화에서 업무방 고정 또는 업무방 연결을 선택하세요. 같은 폴더의 다른 대화는 자동으로 묶이지 않습니다.</p>'+data.rooms.map((room,index)=>!visibleRoom(room)?'':'<div class="wr-row"><div class="wr-grow">'+esc(room.name)+'<small>'+esc(room.path)+'</small></div>'+button('rename:'+index,'이름 변경')+button('pin:'+index,room.pin?'고정 해제':'다시 고정')+'</div>').join(''));
+    const idleCount=idleCandidates(0).length;
+    const autoRow='<div class="wr-row"><div class="wr-grow"><strong>대기 세션 자동 정리</strong><small>살아 있는 세션이 6개 이상일 때 2시간 넘게 방치된 대기 카드를 자동 종료합니다. 보관함은 최근 200개로 유지됩니다.</small></div>'+button('toggleAutoClean',autoClean?'켜짐':'꺼짐')+(idleCount?button('sweepIdle',`지금 정리(${idleCount})`):'')+'</div>';
+    panel('업무방 관리',(session&&!pinned(session)?button('toggle','현재 대화만 고정'):'')+autoRow+'<p>대화에서 업무방 고정 또는 업무방 연결을 선택하세요. 같은 폴더의 다른 대화는 자동으로 묶이지 않습니다.</p>'+data.rooms.map((room,index)=>!visibleRoom(room)?'':'<div class="wr-row"><div class="wr-grow">'+esc(room.name)+'<small>'+esc(room.path)+'</small></div>'+button('rename:'+index,'이름 변경')+button('pin:'+index,room.pin?'고정 해제':'다시 고정')+'</div>').join(''));
   }
   async function record(id){
     const session=known(id),entry=data.archive[id];
@@ -701,6 +772,7 @@ function createWorkrooms(host) {
     return text+'\n\n[업무방 인수인계 브리핑 · 이전 세션의 작업 맥락입니다. 중복 작업 없이 이어서 진행하세요]\n'+transferText(room)+'\n[인수인계 브리핑 끝]';
   }
   function sent(session,typed,created,roomKey){
+    touchRecent(identity(session));
     if(created){
       const target=data.rooms.find(item=>item.pin&&item.key===roomKey);
       if(!target)return;
@@ -717,6 +789,9 @@ function createWorkrooms(host) {
     const [kind,...args]=action.split(':'),id=args.join(':'),index=Number(args[0]),room=data.rooms[index],session=host.current();
     switch(kind){
       case 'close':return close();
+      case 'clearRecent':recentTop.clear();persistRecent();return render();
+      case 'sweepIdle':return sweepIdle(true);
+      case 'toggleAutoClean':setAutoClean(!autoClean);say(autoClean?'대기 세션 자동 정리를 켰습니다.':'대기 세션 자동 정리를 껐습니다.');return manage();
       case 'toggle':return nameRoom(session);
       case 'manage':return manage();
       case 'rename':return nameRoom(null,room);
